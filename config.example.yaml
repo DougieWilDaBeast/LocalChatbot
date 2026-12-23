@@ -50,6 +50,9 @@ stt:
   language: "en"
   device: "cpu"                         # cpu | cuda | auto
   compute_type: "int8"                  # int8 for CPU efficiency
+  vocabulary: []                        # Names Whisper would otherwise mishear, e.g. [Siobhan, Niamh].
+                                        # Keep it to a handful: very short answers ("no") in a noisy
+                                        # room can be mistaken for a name on the list
 
 # -----------------------------------------------------------------------------
 # Wake Word (openWakeWord)
@@ -101,5 +104,6 @@ conversation:
 # -----------------------------------------------------------------------------
 behaviour:
   startup_sound: true                   # Play a tone on boot to signal ready state
-  conversation_memory: 6                # Number of previous exchanges to keep in context (0 = none)
+  conversation_memory: 6                # Previous exchanges to keep in context, at least (0 = none). Up to half as
+                                        # many again are held, then dropped together, which keeps replies quick
   debug_mode: false                     # Set to true to print transcriptions and responses to stdout

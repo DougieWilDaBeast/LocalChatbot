@@ -218,7 +218,7 @@ def test_failed_request_leaves_no_question_in_memory(cfg, ollama, monkeypatch):
     monkeypatch.setattr(llm.requests, "post", lambda *a, **kw: FakeResponse(status_code=500))
     with pytest.raises(llm.OllamaError):
         client.chat("This one fails")
-    assert list(client.history) == []
+    assert client.history == []
 
 
 @pytest.mark.parametrize("text, expected", [
@@ -239,12 +239,25 @@ def test_chat_keeps_rolling_history(cfg, ollama):
     assert client.chat("First question") == "First answer."
     ollama.chat_pieces = ["Second answer."]
     client.chat("Second question")
-    assert list(client.history) == [("Second question", "Second answer.")]
+    assert client.history == [("Second question", "Second answer.")]
     ollama.chat_pieces = ["Third answer."]
     client.chat("Third question")
     # The oldest exchange is forgotten whole: the request starts with a question
     assert [m["role"] for m in ollama.posts[-1][1]["messages"]] == [
         "system", "user", "assistant", "user"]
+
+
+def test_memory_drops_old_exchanges_together_so_the_prompt_start_stays_the_same(cfg, ollama):
+    cfg["behaviour"]["conversation_memory"] = 4
+    client = llm.LLMClient(cfg)
+    starts, held = [], []
+    for i in range(12):
+        client.remember(f"Question {i}", f"Answer {i}.")
+        starts.append(client.history[0][0])
+        held.append(len(client.history))
+    assert held == [1, 2, 3, 4, 5, 6, 4, 5, 6, 4, 5, 6]
+    # Ollama re-reads everything only when the first exchange changes: 1 question in 3
+    assert starts[3:] == ["Question 0"] * 3 + ["Question 3"] * 3 + ["Question 6"] * 3
 
 
 # =============================================================================
@@ -341,16 +354,23 @@ def test_transcriber_normalises_audio_and_joins_segments(cfg, monkeypatch):
         def transcribe(self, audio, **kwargs):
             seen["audio"] = audio
             seen["language"] = kwargs["language"]
-            segments = [type("S", (), {"text": " Hello"}), type("S", (), {"text": " world. "})]
+            seen["hotwords"] = kwargs["hotwords"]
+            segments = [type("S", (), {"text": text, "no_speech_prob": p})
+                        for text, p in [(" Hello", 0.02), (" world. ", 0.37), (" Niamh, Siobhan", 0.57)]]
             return iter(segments), None
 
     monkeypatch.setattr(stt, "WhisperModel", FakeWhisper)
     transcriber = stt.Transcriber(cfg)
     text = transcriber.transcribe(np.array([0, 16384, -32768], np.int16))
-    assert text == "Hello world."
+    assert text == "Hello world."  # the last piece was Whisper guessing at noise
     assert seen["audio"].dtype == np.float32
     assert seen["audio"].tolist() == [0.0, 0.5, -1.0]
     assert seen["language"] == "en"
+    assert seen["hotwords"] is None
+
+    cfg["stt"]["vocabulary"] = ["Siobhan", "Niamh"]
+    stt.Transcriber(cfg).transcribe(np.zeros(3, np.int16))
+    assert seen["hotwords"] == "Siobhan, Niamh"
 
 
 def test_transcriber_loads_the_pinned_whisper_version(cfg, monkeypatch):
@@ -434,6 +454,7 @@ def test_config_example_matches_defaults(cfg):
     (lambda c: c["conversation"].update(pause_ms=0), "pause_ms must be at least"),
     (lambda c: c["conversation"].update(max_pause_ms=400), "max_pause_ms must be longer"),
     (lambda c: c["model"].update(host="localhost:11434"), "http://"),
+    (lambda c: c["stt"].update(vocabulary="Niamh"), "vocabulary should be a list of words"),
     (lambda c: c.update(behaviour=["not", "a", "section"]), "'behaviour' should be a section"),
 ])
 def test_config_rejects_bad_settings(tmp_path, change, message):

@@ -5,7 +5,6 @@ import logging
 import re
 import sys
 import unicodedata
-from collections import deque
 
 import requests
 
@@ -79,7 +78,9 @@ class LLMClient:
         self.keep_alive = cfg["model"]["keep_alive"]
         self.system_prompt = cfg["assistant"]["system_prompt"].strip()
         # (question, answer) pairs, so the oldest exchange is forgotten whole
-        self.history = deque(maxlen=cfg["behaviour"]["conversation_memory"])
+        self.history = []
+        self.memory = cfg["behaviour"]["conversation_memory"]
+        self.stats = {}  # Ollama's own token counts and timings for the last whole reply
         self.base_url = cfg["model"]["host"].rstrip("/")
         self._response = None
 
@@ -132,9 +133,16 @@ class LLMClient:
 
     def remember(self, user_text: str, reply: str):
         """Add an exchange to the conversation memory. Called with what the
-        user actually heard, which is less than the reply if they cut in."""
-        if reply:
+        user actually heard, which is less than the reply if they cut in.
+
+        Old exchanges are dropped a few at a time, not one per question. Ollama
+        only re-reads a prompt from where it first differs from the last one, so
+        dropping the oldest exchange each time would make it re-read the whole
+        conversation before every answer, which takes seconds on a CPU."""
+        if reply and self.memory:
             self.history.append((user_text, reply))
+            if len(self.history) > self.memory + self.memory // 2:
+                del self.history[:-self.memory]
 
     def chat(self, user_text: str) -> str:
         """Get the whole reply as one string, and remember it."""
@@ -197,6 +205,7 @@ class LLMClient:
                         sentence, buffer = pop_sentence(buffer)
                     if chunk.get("done"):
                         finished = True
+                        self.stats = chunk
                         truncated = chunk.get("done_reason") == "length"
             finally:
                 self._response = None
