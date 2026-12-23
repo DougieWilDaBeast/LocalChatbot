@@ -4,7 +4,7 @@ import logging
 import re
 from pathlib import Path
 
-import sounddevice as sd
+from .audio import open_mic
 
 log = logging.getLogger(__name__)
 
@@ -24,7 +24,6 @@ class WakeWordDetector:
             raise RuntimeError("openWakeWord won't import. Rerun setup.sh, or turn "
                                "wake_word.enabled off to press Enter instead")
         self.threshold = ww["threshold"]
-        self.sample_rate = 16000
         self.chunk_size = 1280  # Required by openWakeWord
         self.input_device = cfg["audio"]["input_device"]
 
@@ -48,13 +47,7 @@ class WakeWordDetector:
 
         log.info("[Listening for wake word...]")
 
-        with sd.InputStream(
-            samplerate=self.sample_rate,
-            channels=1,
-            dtype="int16",
-            device=self.input_device,
-            blocksize=self.chunk_size,
-        ) as stream:
+        with open_mic(self.input_device, self.chunk_size) as stream:
             while True:
                 chunk, _ = stream.read(self.chunk_size)
                 audio = chunk.flatten()

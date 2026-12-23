@@ -4,6 +4,15 @@ import numpy as np
 import sounddevice as sd
 import soundfile as sf
 
+SAMPLE_RATE = 16000  # what the wake word, VAD, Smart Turn and Whisper models all expect
+
+
+def open_mic(device, block_size: int):
+    """A 16 kHz mono int16 microphone stream, to use in a `with` block and
+    read `block_size` samples at a time."""
+    return sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16",
+                          device=device, blocksize=block_size)
+
 
 def play_audio_file(filepath: str, device=None, stop=None):
     """Play a .wav file through the speaker, resampling to 48kHz for compatibility.
@@ -39,42 +48,3 @@ def play_beep(frequency: int = 800, duration: float = 0.15, device=None):
     tone[-len(fade):] *= fade[::-1]
     sd.play(tone.astype(np.float32), sample_rate, device=device)
     sd.wait()
-
-
-def record_until_silence(
-    sample_rate: int = 16000,
-    max_seconds: int = 8,
-    silence_ms: int = 800,
-    threshold: int = 500,
-    input_device=None,
-) -> np.ndarray:
-    """Record audio until silence is detected or max duration reached."""
-    chunk_size = int(sample_rate * 0.1)  # 100ms chunks
-    silence_chunks = int(silence_ms / 100)
-    max_chunks = int(max_seconds * 10)
-
-    audio_chunks = []
-    silent_count = 0
-    has_speech = False
-
-    with sd.InputStream(
-        samplerate=sample_rate,
-        channels=1,
-        dtype="int16",
-        device=input_device,
-        blocksize=chunk_size,
-    ) as stream:
-        for _ in range(max_chunks):
-            chunk, _ = stream.read(chunk_size)
-            audio_chunks.append(chunk.copy())
-            rms = np.sqrt(np.mean(chunk.astype(np.float32) ** 2))
-
-            if rms > threshold:
-                has_speech = True
-                silent_count = 0
-            elif has_speech:
-                silent_count += 1
-                if silent_count >= silence_chunks:
-                    break
-
-    return np.concatenate(audio_chunks, axis=0).flatten()
