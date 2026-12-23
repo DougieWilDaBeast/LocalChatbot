@@ -309,24 +309,10 @@ class FakeInputStream:
         return chunk.reshape(-1, 1), False
 
 
-def test_record_until_silence_stops_after_speech_then_silence(monkeypatch):
-    rate = 16000
-    speech = (np.sin(np.linspace(0, 2000, rate)) * 5000).astype(np.int16)  # 1s loud
-    signal = np.concatenate([np.zeros(rate // 2, np.int16), speech, np.zeros(rate * 5, np.int16)])
-    monkeypatch.setattr(audio.sd, "InputStream",
-                        lambda **kw: FakeInputStream(signal, **kw))
-    recorded = audio.record_until_silence(rate, max_seconds=8, silence_ms=500)
-    # 0.5s lead-in + 1s speech + 0.5s of trailing silence
-    assert len(recorded) == pytest.approx(2.0 * rate, abs=0.1 * rate)
-
-
-def test_record_until_silence_respects_max_length(monkeypatch):
-    rate = 16000
-    signal = np.full(rate * 20, 5000, np.int16)  # never goes quiet
-    monkeypatch.setattr(audio.sd, "InputStream",
-                        lambda **kw: FakeInputStream(signal, **kw))
-    recorded = audio.record_until_silence(rate, max_seconds=3)
-    assert len(recorded) == 3 * rate
+def test_open_mic_asks_for_what_the_models_expect(monkeypatch):
+    monkeypatch.setattr(audio.sd, "InputStream", lambda **kw: kw)
+    assert audio.open_mic(3, 480) == {
+        "samplerate": 16000, "channels": 1, "dtype": "int16", "device": 3, "blocksize": 480}
 
 
 def test_play_audio_file_resamples_to_48k(tmp_path, monkeypatch):
@@ -385,7 +371,7 @@ def test_wake_word_returns_on_detection_and_resets(cfg, monkeypatch):
 
     monkeypatch.setattr(wakeword, "OWW_AVAILABLE", True)
     monkeypatch.setattr(wakeword, "WakeWordModel", FakeWakeModel, raising=False)
-    monkeypatch.setattr(wakeword.sd, "InputStream",
+    monkeypatch.setattr(audio.sd, "InputStream",
                         lambda **kw: FakeInputStream(np.zeros(16000, np.int16)))
     detector = wakeword.WakeWordDetector(cfg)
     detector.wait_for_wake_word()
@@ -571,7 +557,7 @@ def listener(cfg, monkeypatch):
     monkeypatch.setattr(listen, "load_vad", FakeVAD)
 
     def use_signal(signal):
-        monkeypatch.setattr(listen.sd, "InputStream",
+        monkeypatch.setattr(audio.sd, "InputStream",
                             lambda **kw: FakeInputStream(signal, **kw))
     return listen.Listener(cfg), use_signal
 
@@ -628,7 +614,7 @@ def test_speech_monitor_hears_user_and_keeps_their_audio(listener):
     with lis.monitor() as monitor:
         assert monitor.heard.wait(2)
         time.sleep(0.2)  # it keeps recording after hearing them, until stopped
-    heard = np.concatenate(monitor.frames)
+    heard = np.concatenate(monitor.stop())
     assert np.count_nonzero(heard) == 2 * listen.SAMPLE_RATE  # every word kept
 
 
@@ -637,6 +623,61 @@ def test_speech_monitor_ignores_short_noises(listener):
     use_signal(np.tile(frames_of((0.1, True), (0.5, False)), 10))
     with lis.monitor() as monitor:
         assert not monitor.heard.wait(0.5)
+
+
+def test_speech_monitor_listens_afresh_once_heard_is_cleared(listener, monkeypatch):
+    lis, _ = listener
+    release = threading.Event()
+
+    class Mic(FakeInputStream):
+        def read(self, n):
+            if self.pos >= listen.SAMPLE_RATE:  # after 1 s of a TV talking...
+                release.wait(2)                 # ...hold on until the test has cleared `heard`
+            return super().read(n)
+
+    mic = Mic(frames_of((1.0, True), (1.0, False)))
+    monkeypatch.setattr(audio.sd, "InputStream", lambda **kw: mic)
+    with lis.monitor() as monitor:
+        assert monitor.heard.wait(2)
+        while mic.pos < listen.SAMPLE_RATE:
+            time.sleep(0.01)
+        time.sleep(0.05)
+        monitor.heard.clear()
+        release.set()
+        assert not monitor.heard.wait(0.3)  # only silence since
+        assert monitor.stop() == []         # and the TV isn't taken for a barge-in
+
+
+@pytest.fixture
+def listener_without_silero(cfg, monkeypatch):
+    monkeypatch.setattr(listen, "load_vad", lambda: None)
+
+    def use_signal(signal):
+        monkeypatch.setattr(audio.sd, "InputStream", lambda **kw: FakeInputStream(signal, **kw))
+    return listen.Listener(cfg), use_signal
+
+
+def test_without_silero_a_turn_still_ends_on_silence(listener_without_silero):
+    lis, use_signal = listener_without_silero
+    use_signal(frames_of((0.5, False), (1.0, True), (5, False)))
+    turn = lis.record_turn()
+    assert len(turn) / listen.SAMPLE_RATE == pytest.approx(1.8, abs=0.06)
+
+
+def test_without_silero_a_turn_still_has_a_maximum_length(listener_without_silero):
+    lis, use_signal = listener_without_silero
+    use_signal(frames_of((20, True)))  # never goes quiet
+    assert len(lis.record_turn()) / listen.SAMPLE_RATE == pytest.approx(8, abs=0.06)
+
+
+def test_without_silero_nothing_listens_in_the_background(listener_without_silero):
+    lis, use_signal = listener_without_silero
+    use_signal(frames_of((20, True)))
+    assert not lis.barge_in
+    assert lis.smart_turn is None
+    assert lis.record_turn(wait_seconds=5) is None
+    with lis.monitor() as monitor:
+        assert not monitor.heard.wait(0.2)
 
 
 def test_smart_turn_pads_audio_into_an_8_second_window(monkeypatch):
@@ -658,22 +699,31 @@ def test_smart_turn_pads_audio_into_an_8_second_window(monkeypatch):
 
 
 
+class FakeMonitor:
+    """A SpeechMonitor that hears something when the test sets `heard`."""
+
+    def __init__(self, frames=()):
+        self.heard = threading.Event()
+        self.frames = list(frames)
+        self.stopped = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.stop()
+        return False
+
+    def stop(self):
+        self.stopped = True
+        return self.frames
+
+
 def test_turn_continues_when_user_keeps_talking_during_transcription(monkeypatch):
     from nuc_assistant import main as app
 
     first, rest = np.ones(10, np.int16), np.full(5, 2, np.int16)
     transcribed, asked = [], []
-
-    class FakeMonitor:
-        def __init__(self):
-            self.heard = threading.Event()
-            self.frames = [rest]
-
-        def start(self):
-            return self
-
-        def stop(self):
-            pass
 
     class FakeListener:
         barge_in = True
@@ -684,7 +734,7 @@ def test_turn_continues_when_user_keeps_talking_during_transcription(monkeypatch
             pass
 
         def monitor(self):
-            self.monitors.append(FakeMonitor())
+            self.monitors.append(FakeMonitor([rest]))
             return self.monitors[-1]
 
         def record_turn(self, wait_seconds=None, initial=None):
@@ -762,7 +812,7 @@ def app(monkeypatch):
             pass
 
         def monitor(self):
-            return None
+            return FakeMonitor()
 
         def record_turn(self, wait_seconds=None, initial=None):
             if not app.turns:
@@ -882,19 +932,8 @@ def test_main_barge_in_restarts_the_turn_with_what_was_heard(app, monkeypatch):
     barge = np.full(5, 7, np.int16)
     stops, initials = [], []
 
-    class FakeMonitor:
-        def __init__(self):
-            self.heard = threading.Event()
-            self.frames = [barge]
-
-        def start(self):
-            return self
-
-        def stop(self):
-            pass
-
     monkeypatch.setattr(app.Listener, "barge_in", True)
-    monkeypatch.setattr(app.Listener, "monitor", lambda self: FakeMonitor())
+    monkeypatch.setattr(app.Listener, "monitor", lambda self: FakeMonitor([barge]))
     real_record = app.Listener.record_turn
 
     def record_turn(self, wait_seconds=None, initial=None):
@@ -963,3 +1002,49 @@ def test_journal_log_lines_carry_their_priority():
     record = logging.LogRecord("nuc_assistant.x", logging.WARNING, __file__, 1,
                                "first\nsecond", None, None)
     assert log.JournalFormatter().format(record) == "<4>first\n<4>second"
+
+
+def test_main_answers_a_turn_that_is_already_at_the_limit(app, monkeypatch):
+    """Something (a TV) talks through transcription and the turn can't grow any
+    more: answer it, and don't let what was heard so far cut the reply off."""
+    monitor = FakeMonitor([np.ones(5, np.int16)])
+    monkeypatch.setattr(app.Listener, "barge_in", True)
+    monkeypatch.setattr(app.Listener, "max_samples", 10)
+    monkeypatch.setattr(app.Listener, "monitor", lambda self: monitor)
+
+    def transcribe(self, audio):
+        monitor.heard.set()
+        return "What time is it?"
+    monkeypatch.setattr(app.Transcriber, "transcribe", transcribe)
+
+    def speak_stream(self, sentences, stop=None):
+        assert stop is monitor.heard and not stop.is_set()
+        assert not monitor.stopped  # still listening for a barge-in
+        self.said.extend(sentences)
+        return self.said
+    monkeypatch.setattr(app.Speaker, "speak_stream", speak_stream)
+    app.main()
+    assert app.speaker.said == ["It is noon."]
+
+
+def test_main_closes_the_mic_before_replying_without_barge_in(app, monkeypatch):
+    monitor = FakeMonitor()
+    monkeypatch.setattr(app.Listener, "monitor", lambda self: monitor)
+
+    def speak_stream(self, sentences, stop=None):
+        assert stop is None
+        assert monitor.stopped
+        self.said.extend(sentences)
+        return self.said
+    monkeypatch.setattr(app.Speaker, "speak_stream", speak_stream)
+    app.main()
+    assert app.speaker.said == ["It is noon."]
+
+
+def test_main_exits_when_the_speaker_keeps_failing(app, monkeypatch):
+    def unplugged(self, sentences, stop=None):
+        raise OSError("Error querying device -1")
+    monkeypatch.setattr(app.Speaker, "speak_stream", unplugged)
+    app.turns = [np.ones(10, np.int16)] * 10
+    with pytest.raises(SystemExit, match="errors in a row"):
+        app.main()
