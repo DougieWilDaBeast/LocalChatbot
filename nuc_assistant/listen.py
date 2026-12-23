@@ -9,9 +9,8 @@ from pathlib import Path
 
 import numpy as np
 import onnxruntime as ort
-import sounddevice as sd
 
-from .audio import record_until_silence
+from .audio import SAMPLE_RATE, open_mic
 
 try:
     from openwakeword.vad import VAD
@@ -27,7 +26,6 @@ except ImportError:
 
 log = logging.getLogger(__name__)
 
-SAMPLE_RATE = 16000
 FRAME = 480          # 30 ms, Silero's recommended frame size
 FRAME_MS = 30
 PRE_ROLL_FRAMES = 10  # keep 300 ms before speech starts, so the first word isn't clipped
@@ -42,6 +40,22 @@ def load_vad():
     except Exception as e:  # model file missing: run openwakeword.utils.download_models()
         log.warning(f"[!] Silero VAD unavailable ({e})")
         return None
+
+
+class LoudnessVAD:
+    """Stands in for Silero when its model is missing: anything loud is speech.
+    Good enough to record a turn after the wake word, but not to listen while
+    nobody has been asked to speak."""
+
+    def __init__(self, threshold: int):
+        self.threshold = threshold
+
+    def reset_states(self):
+        pass
+
+    def predict(self, frame: np.ndarray, frame_size: int = FRAME) -> float:
+        rms = np.sqrt(np.mean(frame.astype(np.float32) ** 2))
+        return 1.0 if rms > self.threshold else 0.0
 
 
 class SmartTurn:
@@ -80,17 +94,18 @@ class Listener:
         self.max_samples = self.max_frames * FRAME
         self.barge_in_frames = max(1, conv["barge_in_ms"] // FRAME_MS)
 
+        # One VAD for recording turns, another for listening in the background
         self.vad = load_vad()
         self.monitor_vad = load_vad() if self.vad is not None else None
-        self.barge_in = conv["barge_in"] and self.vad is not None
+        self.barge_in = conv["barge_in"] and self.monitor_vad is not None
         if self.vad is None:
-            log.warning("[!] No voice activity detection: falling back to the silence timer, "
-                  "with no barge-in or follow-up listening")
-            self.barge_in = False
+            log.warning("[!] No voice activity detection: going by loudness and the silence timer, "
+                        "with no barge-in or follow-up listening")
+            self.vad = LoudnessVAD(self.audio_cfg["speech_threshold"])
 
         self.smart_turn = None
         model = conv["smart_turn_model"]
-        if conv["smart_turn"] and self.vad is not None:
+        if conv["smart_turn"] and self.monitor_vad is not None:
             if not FEATURES_AVAILABLE:
                 log.warning("[!] faster-whisper missing, Smart Turn disabled")
             elif not Path(model).exists():
@@ -119,16 +134,8 @@ class Listener:
         wait_seconds: give up and return None if no speech starts within this
         time (used for the follow-up window). initial: frames already heard,
         e.g. the start of a barge-in, which continue this turn."""
-        if self.vad is None:
-            if wait_seconds is not None:
-                return None
-            return record_until_silence(
-                sample_rate=SAMPLE_RATE,
-                max_seconds=self.audio_cfg["record_seconds"],
-                silence_ms=self.audio_cfg["silence_threshold"],
-                threshold=self.audio_cfg["speech_threshold"],
-                input_device=self.input_device,
-            )
+        if wait_seconds is not None and self.monitor_vad is None:
+            return None  # loudness alone would take any noise for a follow-up
 
         self.vad.reset_states()
         frames = list(initial or [])
@@ -139,8 +146,7 @@ class Listener:
         silent = 0
         waited = 0
 
-        with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16",
-                            device=self.input_device, blocksize=FRAME) as stream:
+        with open_mic(self.input_device, FRAME) as stream:
             while True:
                 frame = stream.read(FRAME)[0].flatten()
                 speech = self.is_speech(self.vad, frame)
@@ -168,21 +174,22 @@ class Listener:
         return np.concatenate(frames)
 
     def monitor(self):
-        """A SpeechMonitor for the time after a turn ends, or None without VAD."""
-        return SpeechMonitor(self) if self.vad is not None else None
+        """A SpeechMonitor for the time after a turn ends."""
+        return SpeechMonitor(self)
 
 
 class SpeechMonitor:
     """Keeps listening after a turn has ended: while Whisper transcribes (the
     user may not have finished after all) and, for barge-in, while the
     assistant talks. Once the user has spoken for barge_in_ms, sets `heard`
-    (which stops playback and the LLM), then keeps recording into `frames`
-    until stopped, so nothing they say is lost."""
+    (which stops playback and the LLM), then keeps recording until stopped, so
+    nothing they say is lost. Clearing `heard` drops that speech and listens
+    for more. Without Silero VAD it never hears anything."""
 
     def __init__(self, listener: Listener):
         self.listener = listener
         self.heard = threading.Event()
-        self.frames = []
+        self._frames = []
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
@@ -190,10 +197,13 @@ class SpeechMonitor:
         self._thread.start()
         return self
 
-    def stop(self):
+    def stop(self) -> list:
+        """Close the mic and return the frames the user spoke, if any. Safe to
+        call more than once."""
         self._stop.set()
         if self._thread.is_alive():
             self._thread.join(timeout=2)
+        return self._frames if self.heard.is_set() else []
 
     def __enter__(self):
         return self.start()
@@ -211,18 +221,21 @@ class SpeechMonitor:
     def _listen(self):
         listener = self.listener
         vad = listener.monitor_vad
+        if vad is None:
+            return
         vad.reset_states()
         recent = deque(maxlen=PRE_ROLL_FRAMES + listener.barge_in_frames)
         run = 0
-        with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16",
-                            device=listener.input_device, blocksize=FRAME) as stream:
+        with open_mic(listener.input_device, FRAME) as stream:
             while not self._stop.is_set():
                 frame = stream.read(FRAME)[0].flatten()
                 if self.heard.is_set():
-                    self.frames.append(frame)
+                    self._frames.append(frame)
                     continue
                 recent.append(frame)
                 run = run + 1 if listener.is_speech(vad, frame) else 0
                 if run >= listener.barge_in_frames:
-                    self.frames = list(recent)
+                    self._frames = list(recent)
+                    recent.clear()  # start afresh if `heard` is cleared
+                    run = 0
                     self.heard.set()
