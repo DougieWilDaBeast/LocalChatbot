@@ -1,5 +1,6 @@
 # NUC Offline Voice Assistant - Python Dependencies
 # Target: Python 3.12 (Ubuntu 24.04 LTS)
+# Install with -c constraints.txt, which pins the packages these pull in
 
 # Speech-to-text (faster than original Whisper on CPU)
 faster-whisper==1.2.1
@@ -10,23 +11,23 @@ faster-whisper==1.2.1
 openwakeword==0.6.0
 
 # ONNX inference backend (used by openwakeword instead of tflite)
-onnxruntime==1.31.1
+onnxruntime==1.32.0
 
 # Required by openwakeword (not auto-installed due to --no-deps)
-scikit-learn==1.9.1
+scikit-learn==1.10.0
 scipy==1.18.1
-tqdm>=4.66,<5
+tqdm==4.70.2
 
 # Audio capture and playback
 sounddevice==0.5.6
 soundfile==0.14.0
-numpy==2.5.4
+numpy==2.5.5
 
 # HTTP client for the Ollama REST API
 requests==2.34.2
 
 # Config management
-pyyaml==6.0.3
+pyyaml==6.0.5
 
 # Text-to-Speech (Piper via Python package — no binary needed)
-piper-tts==1.8.0
+piper-tts==1.9.2

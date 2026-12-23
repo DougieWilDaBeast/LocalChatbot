@@ -10,12 +10,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
+          cache-dependency-path: |
+            requirements*.txt
+            constraints.txt
 
       - name: Install system libraries
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libportaudio2
@@ -23,9 +26,10 @@ jobs:
       - name: Install Python dependencies
         # Same steps as setup.sh: openwakeword goes in with --no-deps
         run: |
-          grep -v '^openwakeword==' requirements.txt | pip install -r /dev/stdin
-          pip install openwakeword==0.6.0 --no-deps
-          pip install -r requirements-dev.txt
+          pip install -c constraints.txt --upgrade pip
+          grep -v '^openwakeword==' requirements.txt | pip install -c constraints.txt -r /dev/stdin
+          pip install --no-deps "$(grep '^openwakeword==' requirements.txt)"
+          pip install -c constraints.txt -r requirements-dev.txt
 
       - name: Lint
         run: ruff check .

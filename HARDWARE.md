@@ -25,6 +25,8 @@ Measured so far in a 4-core cloud VM with no GPU (the NUC's own numbers are stil
 
 Because only the first sentence has to be ready before speaking starts, the wait doesn't grow with the length of the answer. Gemma 3 4B (3.3 GB download) is the lighter option if replies feel slow. Whether the iGPU helps is not measured yet.
 
+Gemma 4 E4B also comes as `gemma4:e4b-it-qat`, a build made to lose less quality at 4 bits. In a cloud VM limited to the instructions the i5-1135G7 also has (AVX-512 with VNNI), it ran at 7.2 tokens/sec against 6.9 for the default, so there is no speed reason to switch. It is nearly twice as fast on newer server CPUs with AMX, which this NUC doesn't have.
+
 ---
 
 ## Intel Iris Xe Notes

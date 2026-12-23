@@ -353,6 +353,25 @@ def test_transcriber_normalises_audio_and_joins_segments(cfg, monkeypatch):
     assert seen["language"] == "en"
 
 
+def test_transcriber_loads_the_pinned_whisper_version(cfg, monkeypatch):
+    loads = []
+
+    def not_downloaded_yet(model, local_files_only=False, revision=None, **kwargs):
+        loads.append((model, local_files_only, revision))
+        if local_files_only:
+            raise RuntimeError("not in the cache")
+
+    monkeypatch.setattr(stt, "WhisperModel", not_downloaded_yet)
+    stt.Transcriber(cfg)
+    pinned = stt.REVISIONS["small"]
+    assert loads == [("small", True, pinned), ("small", False, pinned)]
+
+    loads.clear()
+    cfg["stt"]["model"] = "someone/other-model"  # not one we pin
+    stt.Transcriber(cfg)
+    assert loads[0] == ("someone/other-model", True, None)
+
+
 def test_wake_word_returns_on_detection_and_resets(cfg, monkeypatch):
     scores = iter([0.1, 0.2, 0.9])
 
@@ -989,9 +1008,9 @@ def test_speak_skips_a_sentence_piper_cant_say_and_cleans_up(speaker, monkeypatc
             wav.writeframes(b"\0\0" * 100)
 
     spk.voice = Voice()
-    del spk.speak  # the fixture's stand-in: use the real one
-    spk.speak("bad")
-    spk.speak("good")
+    # The fixture replaces speak(), so call the real one
+    tts.Speaker.speak(spk, "bad")
+    tts.Speaker.speak(spk, "good")
     assert len(played) == 1
     assert list(tmp_path.glob("*.wav")) == []
 
