@@ -28,6 +28,7 @@ DEFAULTS = {
         "language": "en",
         "device": "cpu",
         "compute_type": "int8",
+        "vocabulary": [],
     },
     "wake_word": {
         "enabled": True,
@@ -78,6 +79,7 @@ NUMBER = "a number"
 WHOLE = "a whole number"
 TEXT = "text"
 FLAG = "true or false"
+WORDS = "a list of words, such as [Siobhan, Niamh]"
 DEVICE = "a device number, a device name or null"
 DURATION = "a number of seconds, or text such as \"30m\""
 
@@ -97,6 +99,7 @@ RULES = {
     ("stt", "language"): (TEXT, None),
     ("stt", "device"): (TEXT, None),
     ("stt", "compute_type"): (TEXT, None),
+    ("stt", "vocabulary"): (WORDS, None),
     ("wake_word", "enabled"): (FLAG, None),
     ("wake_word", "model"): (TEXT, None),
     ("wake_word", "threshold"): (NUMBER, (0.01, 1)),
@@ -151,6 +154,8 @@ def _is_kind(value, kind) -> bool:
         return isinstance(value, str)
     if kind == FLAG:
         return isinstance(value, bool)
+    if kind == WORDS:
+        return isinstance(value, list) and all(isinstance(v, str) for v in value)
     if kind == DEVICE:
         return value is None or isinstance(value, str) or (is_number and float(value).is_integer())
     if kind == DURATION:

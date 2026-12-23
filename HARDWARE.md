@@ -25,6 +25,21 @@ Measured so far in a 4-core cloud VM with no GPU (the NUC's own numbers are stil
 
 Because only the first sentence has to be ready before speaking starts, the wait doesn't grow with the length of the answer. Gemma 3 4B (3.3 GB download) is the lighter option if replies feel slow. Whether the iGPU helps is not measured yet.
 
+Two settings that change the wait, measured on 23 December 2026 in another 4-core cloud VM (faster than the one above, so compare the rows with each other, not with that table):
+
+| Reading the conversation before each answer (Gemma 4 E4B, about 80 tokens an exchange) | Time |
+| --- | --- |
+| Memory not full yet                                              | about 1 s |
+| Memory full, oldest exchange dropped after every question (before) | 4.0 to 4.6 s, every question |
+| Memory full, old exchanges dropped three at a time (now)         | about 1 s, and about 5 s for one question in four |
+
+| Names heard correctly by Whisper small (7 unusual names, each said by two synthetic voices) | Correct |
+| --- | --- |
+| No list                          | 1 of 14 |
+| The names in `stt.vocabulary`    | 8 of 14 |
+
+`benchmark.py` in the same VM: first sentence after 2.2 s (slowest 5.9 s), 6.5 tokens/sec, 8 of 8 answers passed.
+
 Gemma 4 E4B also comes as `gemma4:e4b-it-qat`, a build made to lose less quality at 4 bits. In a cloud VM limited to the instructions the i5-1135G7 also has (AVX-512 with VNNI), it ran at 7.2 tokens/sec against 6.9 for the default, so there is no speed reason to switch. It is nearly twice as fast on newer server CPUs with AMX, which this NUC doesn't have.
 
 ---

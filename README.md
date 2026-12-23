@@ -79,12 +79,15 @@ LocalChatbot/
 │   └── tts.py                #   Text-to-speech (Piper)
 ├── setup.sh                  # Full environment setup
 ├── test_pipeline.sh          # Test each layer individually
+├── benchmark.py              # Speed and answers of the real model, to compare models or settings
 ├── tests/                    # Unit tests (no mic, speaker or models needed)
 ├── .github/workflows/ci.yml  # Lint and test on every push
 ├── models/                   # Piper voice and Smart Turn model (downloaded by setup.sh)
 ├── install_service.sh        # Install systemd service
 ├── nuc-assistant.service     # systemd template (install script fills local values)
-└── HARDWARE.md               # Hardware notes and tuning guidance
+├── HARDWARE.md               # Hardware notes and tuning guidance
+├── TASKS.md                  # Open work, each with a test for "done"
+└── AGENTS.md                 # Rules for coding agents (CLAUDE.md points here)
 ```
 
 ---
@@ -123,6 +126,7 @@ After cloning, update these values in `config.yaml`:
 - `assistant.system_prompt`: optionally add a line about who the assistant is talking to (an example is in the comments above it)
 - `audio.input_device` and `audio.output_device` (if defaults are not correct)
 - `model.name` (optional if you want a different local Ollama model)
+- `stt.vocabulary`: names of people and places it should recognise, if it mishears them
 
 ---
 
@@ -171,6 +175,8 @@ If the assistant still interrupts itself, set `conversation.barge_in: false`.
 
 - **Streaming replies.** On a laptop-class CPU the LLM writes a few words a second, so waiting for a whole reply would mean long silences. `llm.py` reads Ollama's stream and hands each finished sentence to Piper while a background thread keeps generating; the first sentence is spoken after a few seconds. Long sentences are split at commas, and markdown, emoji and links are stripped before Piper reads them.
 - **Thinking off, model kept loaded.** Gemma 4 reasons before answering by default, which made replies about ten times slower, so `think: false` is sent. `keep_alive: -1` keeps the model in memory between questions, and it is loaded at startup.
+- **Memory that doesn't slow it down.** Ollama re-reads a prompt only from the first point where it differs from the last one. Forgetting the oldest exchange after every question changes the start each time, so once the memory was full every answer waited for the whole conversation to be read again. `llm.py` now lets a few extra exchanges build up and drops them together (see [HARDWARE.md](HARDWARE.md#model-performance) for the difference).
+- **Names, and noise that isn't speech.** Whisper spells unusual names as the nearest common words, so `stt.vocabulary` gives it a list to expect. Whisper also "hears" words in hums and babble, more so with such a list, so anything it scores as probably not speech is ignored instead of being answered.
 - **Voice activity and end of turn.** Silero VAD (shipped inside openWakeWord) hears when speech starts. A fixed silence timer either cuts people off mid-thought or feels slow, so when you pause, the Smart Turn model decides from the audio whether you've finished.
 - **Barge-in.** A second VAD instance listens in a background thread while the reply plays; 300 ms of speech stops playback, cancels the Ollama request, and the audio already heard becomes the start of your next question. Only the part of the reply you heard goes into the conversation memory.
 - **Failing loudly.** If Ollama fails mid-conversation the assistant says so instead of going quiet; missing models stop it at startup with a fix-it message; repeated audio errors make it exit so systemd restarts it.
@@ -187,6 +193,7 @@ If the assistant still interrupts itself, set `conversation.barge_in: false`.
 | It keeps interrupting itself | The mic hears the speaker: set up echo cancellation (above), use a headset, or set `conversation.barge_in: false` |
 | "Model ... isn't downloaded" | `ollama pull gemma4:e4b` (or whatever `model.name` says) |
 | It cuts you off, or waits too long | `conversation.pause_ms` and `max_pause_ms` |
+| It mishears a name | Add it to `stt.vocabulary` |
 | Wake word too sensitive / deaf | `wake_word.threshold` (lower = more sensitive) |
 
 ---
@@ -199,7 +206,7 @@ The system prompt is configured in `config.yaml` (created from `config.example.y
 
 ## Development
 
-About 90 unit tests fake the microphone, speaker, Ollama and the speech models, so they run on any machine in a few seconds:
+About 100 unit tests fake the microphone, speaker, Ollama and the speech models, so they run on any machine in a few seconds:
 
 ```bash
 source venv/bin/activate
@@ -209,6 +216,15 @@ pytest
 ```
 
 GitHub Actions runs the same checks on every push and pull request.
+
+Those tests fake the model, so after changing the model, the system prompt or how Ollama runs, ask the real one:
+
+```bash
+python3 benchmark.py                      # the model in config.yaml
+python3 benchmark.py --model gemma3:4b    # another one, to compare
+```
+
+It asks eight fixed questions in one conversation, times the first sentence of each answer, and flags answers that are wrong, too long to listen to, or contain formatting.
 
 ### Pinned versions
 

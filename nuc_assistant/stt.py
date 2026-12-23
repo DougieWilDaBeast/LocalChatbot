@@ -21,6 +21,12 @@ REVISIONS = {
 }
 
 
+# Whisper scores each piece of text with how likely it is that nobody spoke.
+# Above this it is guessing at noise. In tests with a synthetic voice, speech it
+# got right scored under 0.4, and noise it turned into words 0.57 and up.
+NO_SPEECH = 0.5
+
+
 class Transcriber:
     """Turns a recorded turn (16 kHz int16) into text."""
 
@@ -36,6 +42,8 @@ class Transcriber:
             log.info(f"[→] Whisper {stt['model']} isn't downloaded yet, fetching it (needs internet once)")
             self.model = WhisperModel(stt["model"], **options)
         self.language = stt["language"]
+        # Names it should expect to hear. None rather than "" when there are none
+        self.hotwords = ", ".join(stt["vocabulary"]) or None
         log.info("[✓] Whisper ready")
 
     def transcribe(self, audio: np.ndarray) -> str:
@@ -47,5 +55,12 @@ class Transcriber:
             language=self.language,
             beam_size=5,
             vad_filter=True,
+            hotwords=self.hotwords,
         )
-        return " ".join(s.text.strip() for s in segments).strip()
+        heard = []
+        for s in segments:
+            if s.no_speech_prob > NO_SPEECH:
+                log.debug(f"[Ignored as noise]: {s.text.strip()}")
+            else:
+                heard.append(s.text.strip())
+        return " ".join(heard).strip()
