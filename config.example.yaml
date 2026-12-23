@@ -66,8 +66,8 @@ wake_word:
 tts:
   model: "models/piper/en_GB-alba-medium.onnx"
   config: "models/piper/en_GB-alba-medium.onnx.json"
-  # Alternative voices — list with: python3 -m piper.download_voices
-  # Download with: python3 -m piper.download_voices --download-dir models/piper <voice>
+  # Alternative voices — list with: python3 -m piper_tts.download_voices
+  # Download with: python3 -m piper_tts.download_voices --download-dir models/piper <voice>
   # en_US-lessac-medium    (American, clear)
   # en_GB-alan-medium      (British male)
 

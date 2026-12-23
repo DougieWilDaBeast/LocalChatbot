@@ -12,7 +12,7 @@ from .audio import play_audio_file
 log = logging.getLogger(__name__)
 
 try:
-    from piper import PiperVoice
+    from piper_tts import PiperVoice
     PIPER_AVAILABLE = True
 except ImportError:
     PIPER_AVAILABLE = False

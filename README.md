@@ -65,6 +65,7 @@ LocalChatbot/
 ├── config.example.yaml       # Copy to config.yaml and personalize
 ├── config.yaml               # Local runtime config (do not commit private values)
 ├── requirements.txt
+├── constraints.txt           # Pins the packages the requirements pull in
 ├── requirements-dev.txt      # pytest and ruff
 ├── assistant.py              # Entry point: python3 assistant.py
 ├── nuc_assistant/            # The assistant itself
@@ -202,12 +203,24 @@ About 90 unit tests fake the microphone, speaker, Ollama and the speech models, 
 
 ```bash
 source venv/bin/activate
-pip install -r requirements-dev.txt
+pip install -c constraints.txt -r requirements-dev.txt
 ruff check .
 pytest
 ```
 
 GitHub Actions runs the same checks on every push and pull request.
+
+### Pinned versions
+
+Every clone installs the versions that were tested. To update one, change it here, then run the tests and `./test_pipeline.sh`:
+
+| What | Pinned in |
+| ---- | --------- |
+| Python packages | `requirements.txt`, and `constraints.txt` for the packages they pull in |
+| Ollama, Piper voice, wake word and Smart Turn models | `setup.sh`, by version and SHA-256 |
+| Whisper models | `nuc_assistant/stt.py`, by Hugging Face commit |
+
+The exception is the LLM: Ollama can only pull a model by tag, so `gemma4:e4b` is whatever Ollama's library serves on the day. `setup.sh` updates an Ollama older than the pinned version and leaves a newer one alone.
 
 ---
 
